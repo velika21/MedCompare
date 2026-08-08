@@ -8,7 +8,7 @@ connectDB()
 
 const app = express()
 app.use(cors({
-  origin: ['http://localhost:3000', 'https://medcompare-api-k498.onrender.com']
+  origin: ['http://localhost:3000','https://med-compare-velika1821.vercel.app']
 }))
 app.use(express.json())
 app.use('/api/ai', require('./routes/ai'))
