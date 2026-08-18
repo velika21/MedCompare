@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import api from '@/lib/axios'
@@ -32,10 +32,12 @@ interface Hospital {
   closeTime: string
 }
 
+const DEFAULT_LOC = { lat: 22.7196, lng: 75.8577 }
+
 export default function SearchPage() {
   const [hospitals, setHospitals] = useState<Hospital[]>([])
   const [loading, setLoading] = useState(false)
-  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null)
+  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number }>(DEFAULT_LOC)
   const [filters, setFilters] = useState({
     testName: '',
     maxPrice: '10000',
@@ -43,41 +45,60 @@ export default function SearchPage() {
     radius: '10'
   })
 
-  const search = useCallback(async (location?: { lat: number; lng: number }) => {
-    const loc = location || userLocation || { lat: 22.7196, lng: 75.8577 }
+  // Use refs so search always has latest values without stale closure issues
+  const locationRef = useRef(DEFAULT_LOC)
+  const filtersRef = useRef(filters)
+
+  useEffect(() => {
+    locationRef.current = userLocation
+  }, [userLocation])
+
+  useEffect(() => {
+    filtersRef.current = filters
+  }, [filters])
+
+  const search = async (loc?: { lat: number; lng: number }) => {
+    const location = loc || locationRef.current
+    const f = filtersRef.current
     setLoading(true)
     try {
       const params = new URLSearchParams({
-        lat: loc.lat.toString(),
-        lng: loc.lng.toString(),
-        radius: filters.radius,
-        maxPrice: filters.maxPrice,
-        minRating: filters.minRating,
-        ...(filters.testName && { testName: filters.testName })
+        lat: location.lat.toString(),
+        lng: location.lng.toString(),
+        radius: f.radius,
+        maxPrice: f.maxPrice,
+        minRating: f.minRating,
+        ...(f.testName && { testName: f.testName })
       })
       const { data } = await api.get(`/api/hospitals/search?${params}`)
-      setHospitals(data)
+      if (Array.isArray(data)) setHospitals(data)
     } catch (err) {
-      console.error(err)
+      console.error('Search error:', err)
+      // Don't clear hospitals on error — keep showing previous results
     } finally {
       setLoading(false)
     }
-  }, [userLocation, filters])
+  }
 
+  // Initial search + get user location
   useEffect(() => {
-    search({ lat: 22.7196, lng: 75.8577 })
+    search(DEFAULT_LOC)
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude }
         setUserLocation(loc)
+        locationRef.current = loc
         search(loc)
       },
-      () => setUserLocation({ lat: 22.7196, lng: 75.8577 })
+      () => {
+        // stay with default Indore location
+      }
     )
   }, [])
 
+  // Re-search when filters change (debounced)
   useEffect(() => {
-    const t = setTimeout(() => search(), 400)
+    const t = setTimeout(() => search(), 800)
     return () => clearTimeout(t)
   }, [filters])
 
@@ -106,7 +127,6 @@ export default function SearchPage() {
               </select>
             </div>
 
-            {/* Divider */}
             <div className="hidden md:block h-10 w-px bg-gray-200 self-end mb-1" />
 
             {/* Max price */}
@@ -121,7 +141,7 @@ export default function SearchPage() {
                 type="range" min="500" max="10000" step="500"
                 value={filters.maxPrice}
                 onChange={e => updateFilter('maxPrice', e.target.value)}
-                className="w-full accent-blue-600 cursor-pointer h-2"
+                className="w-full accent-blue-600 cursor-pointer"
               />
               <div className="flex justify-between text-xs text-gray-400">
                 <span>₹500</span><span>₹10,000</span>
@@ -140,7 +160,7 @@ export default function SearchPage() {
                 type="range" min="0" max="5" step="0.5"
                 value={filters.minRating}
                 onChange={e => updateFilter('minRating', e.target.value)}
-                className="w-full accent-blue-600 cursor-pointer h-2"
+                className="w-full accent-blue-600 cursor-pointer"
               />
               <div className="flex justify-between text-xs text-gray-400">
                 <span>Any</span><span>5 ⭐</span>
@@ -157,7 +177,7 @@ export default function SearchPage() {
                 type="range" min="1" max="50" step="1"
                 value={filters.radius}
                 onChange={e => updateFilter('radius', e.target.value)}
-                className="w-full accent-blue-600 cursor-pointer h-2"
+                className="w-full accent-blue-600 cursor-pointer"
               />
               <div className="flex justify-between text-xs text-gray-400">
                 <span>1km</span><span>50km</span>
@@ -234,8 +254,6 @@ export default function SearchPage() {
               return (
                 <div key={hospital._id}
                   className="bg-white border border-gray-100 rounded-2xl p-5 hover:border-blue-200 hover:shadow-md transition-all group">
-
-                  {/* Header */}
                   <div className="flex items-start justify-between mb-3">
                     <div className="flex-1 min-w-0 pr-4">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
@@ -256,14 +274,11 @@ export default function SearchPage() {
                       </p>
                     </div>
                     <div className="text-center flex-shrink-0 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">
-                      <div className="text-base font-bold text-amber-700">
-                        ⭐ {hospital.rating}
-                      </div>
+                      <div className="text-base font-bold text-amber-700">⭐ {hospital.rating}</div>
                       <div className="text-xs text-amber-500">{hospital.totalReviews} reviews</div>
                     </div>
                   </div>
 
-                  {/* Test badges */}
                   <div className="flex flex-wrap gap-1.5 mb-4">
                     {hospital.tests.slice(0, 3).map(test => (
                       <span key={test._id}
@@ -278,7 +293,6 @@ export default function SearchPage() {
                     )}
                   </div>
 
-                  {/* Footer */}
                   <div className="flex items-center justify-between pt-3 border-t border-gray-100">
                     <div className="text-sm text-gray-500">
                       Tests from{' '}
