@@ -1,9 +1,16 @@
 const express = require('express')
 const router = express.Router()
 const { GoogleGenerativeAI } = require('@google/generative-ai')
+const redis_client = require('../config/redis')
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
 
+// One place to change the model. Override with GEMINI_MODEL on Render
+// when Google retires a model, no code change needed.
+const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-3.5-flash'
+const getModel = () => genAI.getGenerativeModel({ model: MODEL_NAME })
+
+// POST /api/ai/recommend  (streams the answer using SSE)
 router.post('/recommend', async (req, res) => {
   try {
     const { symptoms } = req.body
@@ -18,7 +25,7 @@ router.post('/recommend', async (req, res) => {
     res.setHeader('Cache-Control', 'no-cache')
     res.setHeader('Connection', 'keep-alive')
 
-    const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash' })
+    const model = getModel()
 
     const prompt = `You are a helpful medical assistant for MedCompare, a platform that helps users find and book diagnostic tests at hospitals in India.
 
@@ -54,24 +61,24 @@ User symptoms: ${symptoms}`
     res.write('data: [DONE]\n\n')
     res.end()
   } catch (err) {
-    console.error('Gemini error:', err.message)
+    console.error('Gemini error:', MODEL_NAME, err.message)
     if (!res.headersSent) {
       res.status(500).json({
         message: 'AI service unavailable. Please try again.'
       })
+    } else {
+      res.end()
     }
   }
 })
 
-const redis_client = require('../config/redis')
-
-// GET /api/ai/review-summary/:hospitalId
+// GET /api/ai/review-summary/:hospitalId  (cached in Redis for 1 hour)
 router.get('/review-summary/:hospitalId', async (req, res) => {
   try {
     const { hospitalId } = req.params
     const cacheKey = `ai-review-summary:${hospitalId}`
 
-    // Step 1: Check Redis cache first (cached for 1 hour)
+    // Step 1: check Redis first
     try {
       const cached = await redis_client.get(cacheKey)
       if (cached) {
@@ -81,22 +88,18 @@ router.get('/review-summary/:hospitalId', async (req, res) => {
       console.error('Redis error (continuing):', cacheErr.message)
     }
 
-    // Step 2: Fetch all reviews for this hospital
+    // Step 2: fetch the latest reviews
     const Review = require('../models/Review')
     const reviews = await Review.find({ hospital: hospitalId })
       .populate('user', 'name')
       .sort({ createdAt: -1 })
-      .limit(20) // only analyse latest 20 reviews
+      .limit(20)
 
-    if (reviews.length === 0) {
+    if (reviews.length < 2) {
       return res.json({ summary: null })
     }
 
-    if (reviews.length < 2) {
-      return res.json({ summary: null }) // not enough reviews to summarise
-    }
-
-    // Step 3: Build the prompt with real review data
+    // Step 3: build the prompt from real review data
     const reviewText = reviews.map(r =>
       `- ${r.user?.name || 'Patient'} (${r.rating}/5): "${r.comment || 'No comment'}"`
     ).join('\n')
@@ -109,21 +112,17 @@ Here are ${reviews.length} patient reviews (average rating: ${avgRating}/5):
 
 ${reviewText}
 
-Write a 2-sentence summary of what patients think about this hospital. 
+Write a 2-sentence summary of what patients think about this hospital.
 - Sentence 1: What patients love or consistently praise
 - Sentence 2: Any concerns or areas for improvement (if any), otherwise mention what makes it stand out
 
 Keep it factual, neutral, and under 50 words total. Do not use bullet points. Do not start with "Patients" — vary the opening.`
 
-    // Step 4: Call Gemini (non-streaming since we want to cache the result)
-    const { GoogleGenerativeAI } = require('@google/generative-ai')
-    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' })
-
-    const result = await model.generateContent(prompt)
+    // Step 4: call Gemini (non-streaming so the full text can be cached)
+    const result = await getModel().generateContent(prompt)
     const summary = result.response.text().trim()
 
-    // Step 5: Cache for 1 hour (reviews don't change that often)
+    // Step 5: cache for 1 hour
     try {
       await redis_client.set(cacheKey, summary, { ex: 3600 })
     } catch (cacheErr) {
@@ -132,10 +131,9 @@ Keep it factual, neutral, and under 50 words total. Do not use bullet points. Do
 
     res.json({ summary, cached: false })
   } catch (err) {
-    console.error('Review summary error:', err.message)
+    console.error('Review summary error:', MODEL_NAME, err.message)
     res.status(500).json({ summary: null })
   }
 })
-
 
 module.exports = router
